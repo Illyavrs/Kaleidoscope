@@ -123,6 +123,7 @@ try {
     $legacy.verification.Remove('rx_native_parameterized_request_builders')
     $legacy.verification.rx_native_request_context = 'passed_headless'
     $legacy.verification.Remove('explicit_ui_current_session_revocation')
+    foreach ($key in @('newer_stock_clients', 'direct_ruleset_installation')) { $legacy.verification.Remove($key) }
     $fakeAssembly = 0
     foreach ($assembly in $legacy.assemblies.Keys) { $fakeAssembly++; $legacy.assemblies[$assembly].sha256 = ([string]$fakeAssembly * 64) }
     Assert-Fixture ($legacy.verification.Count -eq 15 -and $legacy.assemblies.Count -eq 5) 'Legacy compatibility fixture changed its verification or assembly boundary.'
@@ -146,6 +147,15 @@ try {
     Test-CompatibilityJson $currentText
     $checks++
     Write-Output 'PASS current 17-field compatibility verification requires the completed inert request-builder proof'
+    # The published manifest itself, including any newer-client evidence it records.
+    Test-CompatibilityJson $compatibility
+    $checks++
+    Write-Output 'PASS repository compatibility.json is accepted unchanged'
+    foreach ($claim in @('passed_native_login', 'passed', 'passed_headless_', '', $true)) {
+        $value = $currentText | ConvertFrom-Json -AsHashtable
+        $value.verification.newer_stock_clients = $claim
+        Expect-Refusal "newer client evidence rejects '$claim'" { Test-CompatibilityJson ($value | ConvertTo-Json -Depth 20) } '*compatibility.json.verification*'
+    }
     foreach ($case in @('unknown-field', 'wrong-case-logout', 'logout-passed', 'logout-false', 'logout-true', 'logout-null', 'logout-array', 'verification-boolean', 'verification-array')) {
         $value = $currentText | ConvertFrom-Json -AsHashtable
         switch ($case) {

@@ -202,6 +202,16 @@ function Assert-BridgePackageMetadata($Artifact, $Compatibility, [string]$Bridge
     elseif ($Compatibility.verification -is [System.Collections.IDictionary] -and @($Compatibility.verification.Keys) -ccontains 'explicit_ui_current_session_revocation') {
         $verification.explicit_ui_current_session_revocation = 'pending_human_test'
     }
+    # Newer bridges also record which client releases they were run against. The list grows with every
+    # lazer update, so only its claim is checked: headless evidence, never a native login or gameplay.
+    if ($Compatibility.verification -is [System.Collections.IDictionary]) {
+        foreach ($key in @('newer_stock_clients', 'direct_ruleset_installation')) {
+            if (@($Compatibility.verification.Keys) -cnotcontains $key) { continue }
+            $evidence = $Compatibility.verification[$key]
+            if ($evidence -isnot [string] -or $evidence -cnotmatch '\Apassed_headless_[0-9a-z_.]+\z') { throw "Invalid compatibility.json.verification.$key" }
+            $verification[$key] = $evidence
+        }
+    }
     Assert-PackageKeys $Compatibility.verification @($verification.Keys) 'compatibility.json.verification'
     foreach ($key in $verification.Keys) { Assert-PackageLiteral $Compatibility.verification[$key] $verification[$key] "compatibility.json.verification.$key" }
 }
