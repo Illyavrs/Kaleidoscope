@@ -489,7 +489,13 @@ fn unsigned_extraction_requires_exactly_the_allowed_files_and_reports_their_hash
     assert!(extract_files(&archive(&names), &extra, None, &PACKAGE_FILES).is_err());
     let missing = scratch.0.join("missing");
     fs::create_dir(&missing).unwrap();
-    assert!(extract_files(&archive(&PACKAGE_FILES[1..]), &missing, None, &PACKAGE_FILES).is_err());
+    assert!(extract_files(
+        &archive(&PACKAGE_FILES[1..]),
+        &missing,
+        None,
+        &PACKAGE_FILES
+    )
+    .is_err());
     let traversal = scratch.0.join("traversal");
     fs::create_dir(&traversal).unwrap();
     let mut names = PACKAGE_FILES;

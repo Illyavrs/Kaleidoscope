@@ -872,8 +872,7 @@ impl Manager {
                 )?;
                 candidate.clone()
             } else {
-                let files =
-                    extract_files(&bytes, &payload, None, &bridge_feed::COMPONENT_FILES)?;
+                let files = extract_files(&bytes, &payload, None, &bridge_feed::COMPONENT_FILES)?;
                 bridge_feed::unsigned_release_with_files(&candidate.manifest, files)?
             };
             let candidate = &release;

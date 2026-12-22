@@ -262,7 +262,10 @@ pub(super) fn unsigned_release_with_files(
     )
 }
 
-fn release_from_manifest(manifest: BridgeManifest, launcher_version: &str) -> Result<BridgeRelease> {
+fn release_from_manifest(
+    manifest: BridgeManifest,
+    launcher_version: &str,
+) -> Result<BridgeRelease> {
     let bytes = serde_json::to_vec(&unsigned_envelope(&manifest)?)
         .map_err(|_| "無法序列化 Transfiguration 更新資訊")?;
     parse_signed_manifest(&bytes, launcher_version)
@@ -839,7 +842,9 @@ mod tests {
         assert!(parse_with_trust(&bytes, "0.1.0", &signed_trust).is_err());
         let mut envelope = unsigned_envelope(&manifest).unwrap();
         envelope.signature = STANDARD.encode([0u8; 64]);
-        assert!(parse_with_trust(&serde_json::to_vec(&envelope).unwrap(), "0.1.0", &trust).is_err());
+        assert!(
+            parse_with_trust(&serde_json::to_vec(&envelope).unwrap(), "0.1.0", &trust).is_err()
+        );
     }
 
     #[test]
@@ -852,13 +857,19 @@ mod tests {
         // native_client_version; the lazer version comes from the pinned osu.Game.dll.
         for name in ["artifact.json", "compatibility.json"] {
             let path = root.join(name);
-            let mut value: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            let mut value: serde_json::Value =
+                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
             value["default_endpoint"] = "https://shdcloud.top".into();
             if name == "compatibility.json" {
-                value.as_object_mut().unwrap().remove("native_client_version");
+                value
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("native_client_version");
             }
             fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
-            manifest.files.insert(name.into(), hash_file(&path).unwrap());
+            manifest
+                .files
+                .insert(name.into(), hash_file(&path).unwrap());
         }
         validate_component(&root, &manifest).unwrap();
         for bad in [
