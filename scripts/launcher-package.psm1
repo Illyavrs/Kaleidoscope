@@ -440,8 +440,11 @@ To view or save the next-launch endpoint:
   .\Kaleidoscope.exe launcher settings
   .\Kaleidoscope.exe launcher set-endpoint "https://your-illyaverse.example"
 Stable requires HTTPS port 443; lazer also accepts custom HTTPS ports.
-Only lazer 2026.1005.1 with the exact compatibility.json assembly hashes is
-accepted. Unsupported updates refuse to start; do not manually install the DLL.
+Any lazer release can be started. If the bridge cannot protect a new release, it
+stops before the game runs and the launcher shows the reason.
+To play without the launcher, copy osu.Game.Rulesets.Transfiguration.dll into the
+rulesets folder of the osu! data folder, start osu!, search the settings for
+Illyaverse, enter the server address and restart osu!.
 The original default/custom/portable beatmap library is reused. Gameplay, UI,
 audio and input preferences remain shared through the original game.ini.
 Only account/session state and remember-login flags use auth.illyaverse.json in
@@ -544,8 +547,11 @@ origin for the next launch; an active session keeps its selected origin. The
 illya.test setup requires the documented local DNS/CA. TLS remains required;
 official osu! fallback is disabled. Stable requires the default HTTPS port 443;
 lazer also supports custom HTTPS ports. This is a local test artifact.
-Lazer updates outside the tested build stop before Main. Update the complete
-launcher and bridge package together; do not copy this DLL into official rulesets.
+Any lazer release can be started. If the bridge cannot protect a new release, it
+stops before the game runs and the launcher shows the reason.
+To play without the launcher, copy osu.Game.Rulesets.Transfiguration.dll into the
+rulesets folder of the osu! data folder, start osu!, search the settings for
+Illyaverse, enter the server address and restart osu!.
 Lazer uses your existing beatmap library, including configured custom/portable
 storage. Gameplay, UI, audio and input settings remain shared in original
 game.ini. Only account/session state and remember-login flags use
@@ -554,7 +560,7 @@ canonical endpoint. Official account fields are filtered before private API use
 and preserved when saving shared settings. Old game.illyaverse.ini is not
 copied or migrated. Changing the data folder
 requires closing the private client and configuring the normal lazer client.
-Close the game to remove the temporary DLL from the existing rulesets folder.
+The launcher copies nothing into the game's rulesets folder.
 The independent guardian survives closing this window. After an interrupted
 guardian or power loss, reopen the launcher and use cleanup. Foreign or changed
 files are kept.

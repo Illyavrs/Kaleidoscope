@@ -172,7 +172,7 @@ fn a_foreign_file_is_preserved_even_if_its_bytes_match_the_manifest() {
     fs::write(&destination, ARTIFACT).unwrap();
     let mut manager = fixture.manager();
     assert!(manager.install(&fixture.source, &fixture.hash).is_err());
-    assert!(manager.recover().is_err());
+    assert_eq!(manager.recover().unwrap(), CleanupOutcome::NothingToDo);
     assert_eq!(fs::read(&destination).unwrap(), ARTIFACT);
     assert!(!fixture.root.join(JOURNAL_FILENAME).exists());
 }

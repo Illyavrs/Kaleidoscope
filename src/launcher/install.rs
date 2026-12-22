@@ -4,6 +4,9 @@
 //! staging file is published with create-new hard-link semantics, so a crash can
 //! never expose a partially written DLL. Recovery only removes bytes whose hash
 //! still matches the record; ambiguous or externally modified files stay intact.
+//!
+//! The launcher now starts the bridge from its own folder and installs nothing. This
+//! stays because a session of an earlier version may still need recovery.
 
 use crate::Result;
 use fs2::FileExt;
@@ -178,11 +181,7 @@ impl ManagedRuleset {
     pub fn cleanup(&mut self) -> Result<CleanupOutcome> {
         self.check_root()?;
         let Some(mut journal) = self.read_journal()? else {
-            if exists(&self.installed_path())? {
-                return Err(
-                    "A ruleset exists without an ownership journal; it was preserved".into(),
-                );
-            }
+            // Without a journal any DLL here belongs to the player, who may use it without the launcher.
             return Ok(CleanupOutcome::NothingToDo);
         };
         journal.state = LifecycleState::CleanupPending;

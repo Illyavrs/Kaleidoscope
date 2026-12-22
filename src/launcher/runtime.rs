@@ -2,7 +2,7 @@
 //! client lifetime, and exact-file cleanup even after the visible UI closes.
 
 use super::endpoint::Endpoint;
-use super::install::{artifact_sha256, ManagedRuleset, RULESET_FILENAME};
+use super::install::{artifact_sha256, ManagedRuleset, JOURNAL_FILENAME, RULESET_FILENAME};
 use super::storage::Library;
 use super::{host, process, storage};
 use crate::Result;
@@ -18,22 +18,23 @@ use std::thread;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
-/// The lazer release the bridge was inspected and tested against; other releases may start only after
-/// the player accepts the risk.
-pub const RECOMMENDED_LAZER_VERSION: &str = "2026.1005.1";
+/// The newest stable lazer release the bridge was tested against. Other releases start as well: the
+/// bridge inspects the client itself and refuses before the game runs if it cannot protect it.
+pub const RECOMMENDED_LAZER_VERSION: &str = "2026.1215.0";
 const SERVER: &str = "https://shdcloud.top";
-// Only stock assemblies independently inspected and tested with the bridge.
+// Stock assemblies tested with the bridge. They label the release in the UI and never block a start.
 // Each platform ships its own build of the same lazer release.
 #[cfg(windows)]
 const SUPPORTED_GAME_SHA256: &str =
-    "ad9527e411111cb4b4045c76df61c3474fd872a04af73160c05d24e44a588249";
+    "9a10288c05f268445005429598cd870bb6bf51db7b25dfbcd16c12f0aa68b286";
 #[cfg(windows)]
 const SUPPORTED_FRAMEWORK_SHA256: &str =
-    "93b62f61c72539ed6fdb3c8eba18d276a74de8e1c094280b2531f5a76caea528";
+    "cd4f590812b55c633fea5686af922d3f00683b2aa349730a3e03515f0c7ed0ec";
 #[cfg(windows)]
 const SUPPORTED_ENTRY_SHA256: &str =
-    "18ae9bb6bb441e9a654ac72c859f527041bde52e5dce4109f8d9074584fa57a4";
-// osulazer 2026.1005.1-tachyon linux-x64 AppImage (usr/bin).
+    "584a871e48f3d546ff98124e51a8a90b1afd8a178d126818438bbbbe0a1ab477";
+// osulazer 2026.1005.1-tachyon linux-x64 AppImage (usr/bin). Later AppImages were not hashed; they
+// are only labelled untested.
 #[cfg(not(windows))]
 const SUPPORTED_GAME_SHA256: &str =
     "d2b1b9d93801b22465252ec95a60fd398f6aad6ef117cd5ed9846bc9922bce86";
@@ -63,8 +64,11 @@ const PREFS_FILENAME: &str = "prefs.json";
 const SESSION_FILENAME: &str = "managed-session.json";
 const MAX_RECORD_BYTES: u64 = 16 * 1024;
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(15);
-const READY_TIMEOUT: Duration = Duration::from_secs(30);
-const CLI_START_TIMEOUT: Duration = Duration::from_secs(40);
+const READY_TIMEOUT: Duration = Duration::from_secs(60);
+const CLI_START_TIMEOUT: Duration = Duration::from_secs(70);
+/// Startup progress is optional in the bridge. A protected client that has reported none of it by
+/// now belongs to a release whose window code changed, and it is running all the same.
+const PROGRESS_GRACE: Duration = Duration::from_secs(15);
 const MAX_FAILURE_BYTES: u64 = 2048;
 const MAX_PROGRESS_BYTES: u64 = 2048;
 
@@ -212,7 +216,8 @@ struct Session {
     // permits that fixed historical location while migrating recovery records.
     #[serde(default)]
     legacy_ready: bool,
-    /// The player accepted the risk of starting a lazer release the bridge was not tested with.
+    /// Written by earlier launchers, which required it for untested releases. Kept so that their
+    /// session records can still be recovered.
     #[serde(default)]
     accept_risk: bool,
     phase: Phase,
@@ -476,17 +481,17 @@ pub fn save_client_path(client: Client, executable: impl AsRef<Path>) -> Result<
 
 /// A click authorizes gracefully restarting the exact selected installation.
 /// No unrelated process or official-profile data is modified.
-pub fn start(client: Client, accept_risk: bool) -> Result<Snapshot> {
+pub fn start(client: Client) -> Result<Snapshot> {
     let paths = Paths::production()?;
-    start_session(&paths, client, accept_risk)?;
+    start_session(&paths, client)?;
     snapshot_at(&paths)
 }
 
 /// The CLI stays attached until the exact new session reaches a verified
 /// outcome. The GUI continues using the asynchronous `start` API.
-pub fn start_and_wait(client: Client, accept_risk: bool) -> Result<Snapshot> {
+pub fn start_and_wait(client: Client) -> Result<Snapshot> {
     let paths = Paths::production()?;
-    let nonce = start_session(&paths, client, accept_risk)?;
+    let nonce = start_session(&paths, client)?;
     wait_for_start(|| matching_session(&paths, &nonce), CLI_START_TIMEOUT)?;
     snapshot_at(&paths)
 }
@@ -516,7 +521,7 @@ fn wait_for_start(mut read: impl FnMut() -> Result<Session>, timeout: Duration) 
     }
 }
 
-fn start_session(paths: &Paths, client: Client, accept_risk: bool) -> Result<String> {
+fn start_session(paths: &Paths, client: Client) -> Result<String> {
     let preferences = read_preferences(paths)?;
     if client == Client::Stable {
         preferences.endpoint.stable_domain()?;
@@ -525,7 +530,7 @@ fn start_session(paths: &Paths, client: Client, accept_risk: bool) -> Result<Str
         .ok_or_else(|| format!("請先選擇 {CLIENT_FILENAME} 安裝路徑"))?;
     let selected = validate_client(&selected, client)?;
     if client == Client::Lazer {
-        verify_lazer_compatibility(paths, &selected, accept_risk)?;
+        verify_bridge(paths)?;
     }
     if read_session(paths)?
         .as_ref()
@@ -571,7 +576,7 @@ fn start_session(paths: &Paths, client: Client, accept_risk: bool) -> Result<Str
         install_session: None,
         library,
         legacy_ready: false,
-        accept_risk,
+        accept_risk: false,
         phase: Phase::Preparing,
         detail: "正在準備 Illyaverse 連線".into(),
         stop_requested: false,
@@ -656,7 +661,7 @@ fn snapshot_at(paths: &Paths) -> Result<Snapshot> {
         Some(path) => {
             if validate_client(path, Client::Lazer).is_err() || verify_bridge(paths).is_err() {
                 Compatibility::Unsupported
-            } else if verify_lazer_compatibility(paths, path, false).is_ok() {
+            } else if is_tested_release(paths, path)? {
                 Compatibility::Supported
             } else {
                 Compatibility::Unverified
@@ -674,8 +679,10 @@ fn snapshot_at(paths: &Paths) -> Result<Snapshot> {
                 .and_then(|path| resolve_library(paths, path).ok())
         });
     let plugin_present = match current_library {
-        Some(library) => path_exists(&library.rulesets().join(RULESET_FILENAME))?,
-        None => path_exists(&paths.legacy_data.join("rulesets").join(RULESET_FILENAME))?,
+        // Only a copy that an earlier launcher recorded is temporary. A DLL without that record was
+        // installed by the player for use without the launcher and is not ours to remove.
+        Some(library) => path_exists(&library.rulesets().join(JOURNAL_FILENAME))?,
+        None => path_exists(&paths.legacy_data.join("rulesets").join(JOURNAL_FILENAME))?,
     };
     Ok(Snapshot {
         platform: if cfg!(windows) { "windows" } else { "linux" },
@@ -883,7 +890,7 @@ fn recover_at(paths: &Paths) -> Result<()> {
         cleanup_failure(paths, &session.nonce)?;
         cleanup_progress(paths, &session.nonce, session.endpoint())?;
         session.phase = Phase::Idle;
-        session.detail = "已關閉遊戲並移除 Illyaverse 連線模組".into();
+        session.detail = "已關閉遊戲並清理 Illyaverse 工作階段".into();
         session.guardian = None;
         session.child = None;
         session.install_session = None;
@@ -919,9 +926,8 @@ fn run_guardian(paths: &Paths, nonce: &str) -> Result<i32> {
         write_json(&paths.session(), &session)?;
         session
     };
-    let mut managed: Option<ManagedRuleset> = None;
     let mut child: Option<Child> = None;
-    let mut result = run_client(paths, &mut session, &mut managed, &mut child);
+    let mut result = run_client(paths, &mut session, &mut child);
     if let Err(error) = &result {
         let _ = update_session(paths, nonce, |record| {
             record.phase = Phase::Error;
@@ -941,21 +947,11 @@ fn run_guardian(paths: &Paths, nonce: &str) -> Result<i32> {
     }
     update_session(paths, nonce, |record| {
         record.phase = Phase::Cleaning;
-        record.detail = "正在移除連線模組".into();
+        record.detail = "正在清理工作階段".into();
     })?;
-    let cleanup = match &mut managed {
-        Some(managed) => session
-            .library
-            .as_ref()
-            .ok_or("清理缺少原有圖譜資料夾紀錄".into())
-            .and_then(Library::validate)
-            .and_then(|()| refuse_other_lazer_instances())
-            .and_then(|()| managed.cleanup().map(|_| ())),
-        None => Ok(()),
-    }
-    .and_then(|()| cleanup_ready(paths, nonce, session.endpoint()))
-    .and_then(|()| cleanup_failure(paths, nonce))
-    .and_then(|()| cleanup_progress(paths, nonce, session.endpoint()));
+    let cleanup = cleanup_ready(paths, nonce, session.endpoint())
+        .and_then(|()| cleanup_failure(paths, nonce))
+        .and_then(|()| cleanup_progress(paths, nonce, session.endpoint()));
     let _lock = ControlLock::open(paths)?;
     let mut current = matching_session(paths, nonce)?;
     current.guardian = None;
@@ -970,7 +966,7 @@ fn run_guardian(paths: &Paths, nonce: &str) -> Result<i32> {
             };
             current.detail = result.as_ref().err().cloned().unwrap_or_else(|| {
                 with_progress(
-                    "已關閉遊戲並移除 Illyaverse 連線模組".into(),
+                    "已關閉遊戲並清理 Illyaverse 工作階段".into(),
                     current.last_progress,
                 )
             });
@@ -992,18 +988,13 @@ fn run_guardian(paths: &Paths, nonce: &str) -> Result<i32> {
     })
 }
 
-fn run_client(
-    paths: &Paths,
-    session: &mut Session,
-    managed: &mut Option<ManagedRuleset>,
-    child: &mut Option<Child>,
-) -> Result<()> {
+fn run_client(paths: &Paths, session: &mut Session, child: &mut Option<Child>) -> Result<()> {
     let selected = validate_client(&session.selected_executable, session.client)?;
     if process::executable_identity(&selected)? != session.selected_identity {
         return Err("選擇的遊戲執行檔已變更；請重新選擇路徑".into());
     }
     if session.client == Client::Lazer {
-        verify_lazer_compatibility(paths, &selected, session.accept_risk)?;
+        verify_bridge(paths)?;
         refuse_other_lazer_instances()?;
         session
             .library
@@ -1026,24 +1017,13 @@ fn run_client(
                 .arg(session.endpoint().stable_domain()?);
         }
         Client::Lazer => {
-            let (bridge, hash) = verify_bridge(paths)?;
             let library = session
                 .library
                 .as_ref()
                 .ok_or("lazer 缺少原有圖譜資料夾紀錄")?;
             library.validate()?;
-            ensure_directory(&library.rulesets())?;
-            *managed = Some(ManagedRuleset::open(library.rulesets())?);
-            library.validate()?;
-            let receipt = managed
-                .as_mut()
-                .expect("installation guard exists")
-                .install(&bridge, &hash)?;
-            session.install_session = Some(receipt.session_id);
-            // Keep the guard even if installing or persisting the receipt fails.
-            update_session(paths, &session.nonce, |record| {
-                record.install_session = session.install_session
-            })?;
+            // The bridge starts from the launcher's own verified folder. Nothing is copied into the
+            // game library, so no crash can leave a file behind or collide with an existing one.
             command = Command::new(&paths.launcher);
             command.arg("__host-lazer").arg(&session.nonce);
             command.env(
@@ -1058,13 +1038,8 @@ fn run_client(
                 "ILLYAVERSE_LAZER_SERVER_ENDPOINT",
                 session.endpoint().as_str(),
             );
-            // The bridge relaxes only the client assembly identity check, and only for this
-            // session's explicit risk acceptance; an ambient value never carries over.
-            if session.accept_risk {
-                command.env("ILLYAVERSE_LAZER_ACCEPT_RISK", "1");
-            } else {
-                command.env_remove("ILLYAVERSE_LAZER_ACCEPT_RISK");
-            }
+            // Current bridges ignore this; an earlier signed component still pins one release.
+            command.env("ILLYAVERSE_LAZER_ACCEPT_RISK", "1");
             command.env("OSU_DISABLE_ERROR_REPORTING", "1");
             command.env("OSU_EXTERNAL_UPDATE_PROVIDER", "Illyaverse");
         }
@@ -1094,6 +1069,7 @@ fn run_client(
     }
     let ready_deadline = Instant::now() + READY_TIMEOUT;
     let mut guard_verified = session.client == Client::Stable;
+    let mut guarded_since: Option<Instant> = None;
     let mut started = session.client == Client::Stable;
     loop {
         let status = child
@@ -1127,6 +1103,7 @@ fn run_client(
                         return Err("安全啟動訊號缺少有效的遊戲程序身分".into());
                     }
                     guard_verified = true;
+                    guarded_since = Some(Instant::now());
                 } else if Instant::now() >= ready_deadline {
                     return Err("未收到安全啟動確認；關閉遊戲後才會清理連線模組".into());
                 }
@@ -1136,7 +1113,14 @@ fn run_client(
             let _lock = ControlLock::open(paths)?;
             let mut current = matching_session(paths, &session.nonce)?;
             let previous = (current.phase, current.detail.clone(), current.last_progress);
-            started = apply_lazer_progress(&mut current, guard_verified, progress, child_state)?;
+            let unreported = guarded_since.is_some_and(|since| since.elapsed() >= PROGRESS_GRACE);
+            started = apply_lazer_progress(
+                &mut current,
+                guard_verified,
+                progress,
+                child_state,
+                unreported,
+            )?;
             if (current.phase, &current.detail, current.last_progress)
                 != (previous.0, &previous.1, previous.2)
             {
@@ -1161,9 +1145,11 @@ fn apply_lazer_progress(
     guard_verified: bool,
     progress: Option<ProgressStage>,
     child_state: Option<process::State>,
+    unreported: bool,
 ) -> Result<bool> {
     session.last_progress = session.last_progress.max(progress);
-    let first_draw = session.last_progress == Some(ProgressStage::FirstSuccessfulDraw);
+    let silent = unreported && session.last_progress.is_none();
+    let first_draw = silent || session.last_progress == Some(ProgressStage::FirstSuccessfulDraw);
     if guard_verified
         && first_draw
         && (session.child.is_none() || child_state != Some(process::State::Live))
@@ -1178,7 +1164,11 @@ fn apply_lazer_progress(
         if started {
             session.phase = Phase::Running;
             session.detail = with_progress(
-                "lazer 首個畫面已繪製，已使用 Illyaverse 私服設定".into(),
+                if silent {
+                    "lazer 已啟動並使用 Illyaverse 私服設定；此版本不回報畫面進度".into()
+                } else {
+                    "lazer 首個畫面已繪製，已使用 Illyaverse 私服設定".into()
+                },
                 session.last_progress,
             );
         } else if guard_verified {
@@ -1401,7 +1391,7 @@ fn run_lazer_host(paths: &Paths, nonce: &str) -> Result<i32> {
     };
     let preflight = (|| -> Result<(PathBuf, PathBuf)> {
         let selected = validate_client(&session.selected_executable, Client::Lazer)?;
-        verify_lazer_compatibility(paths, &selected, session.accept_risk)?;
+        verify_bridge(paths)?;
         let install = selected.parent().ok_or("lazer 缺少安裝資料夾")?;
         let library = session
             .library
@@ -1421,11 +1411,7 @@ fn run_lazer_host(paths: &Paths, nonce: &str) -> Result<i32> {
         if !progress_temporary_paths(paths, nonce)?.is_empty() {
             return Err("lazer 工作階段已有進度暫存訊號；不會進入 Main".into());
         }
-        let (_, hash) = verify_bridge(paths)?;
-        let bridge = library.rulesets().join(RULESET_FILENAME);
-        if artifact_sha256(&bridge)? != hash {
-            return Err("已安裝的連線模組與發行雜湊不符；不會進入 Main".into());
-        }
+        let (bridge, _) = verify_bridge(paths)?;
         Ok((install.to_path_buf(), bridge))
     })();
     let (install, bridge) = match preflight {
@@ -2014,16 +2000,19 @@ fn expected_native_assemblies_at_launcher(
     Ok(
         match super::updater::bridge_feed::expected_native_assemblies(root)? {
             Some(assemblies) => assemblies,
-            None => std::collections::BTreeMap::from([
-                ("osu.Game.dll".into(), SUPPORTED_GAME_SHA256.into()),
-                (
-                    "osu.Framework.dll".into(),
-                    SUPPORTED_FRAMEWORK_SHA256.into(),
-                ),
-                ("osu!.dll".into(), SUPPORTED_ENTRY_SHA256.into()),
-            ]),
+            None => tested_assemblies(),
         },
     )
+}
+fn tested_assemblies() -> std::collections::BTreeMap<String, String> {
+    std::collections::BTreeMap::from([
+        ("osu.Game.dll".into(), SUPPORTED_GAME_SHA256.into()),
+        (
+            "osu.Framework.dll".into(),
+            SUPPORTED_FRAMEWORK_SHA256.into(),
+        ),
+        ("osu!.dll".into(), SUPPORTED_ENTRY_SHA256.into()),
+    ])
 }
 fn verify_bridge_with_hash(paths: &Paths, hash: &str) -> Result<(PathBuf, String)> {
     let artifact = paths.bridge()?;
@@ -2040,23 +2029,24 @@ fn verify_bridge_artifact(artifact: &Path, hash: &str) -> Result<()> {
     Ok(())
 }
 
-/// Hash-checks the install against the release the bridge was tested with. A mismatch is allowed only
-/// when the player accepted the risk for this session; the bridge itself is always verified, and a
-/// failed connection still never falls back to the official servers.
-fn verify_lazer_compatibility(paths: &Paths, selected: &Path, accept_risk: bool) -> Result<()> {
-    verify_bridge(paths)?;
+/// Whether this exact build was tested with the bridge. This is information for the player only: the
+/// bridge checks the members it needs inside the client and fails closed when one is missing.
+fn is_tested_release(paths: &Paths, selected: &Path) -> Result<bool> {
     let directory = selected.parent().ok_or("lazer 缺少安裝資料夾")?;
-    for (filename, expected) in expected_native_assemblies_at_launcher(&paths.launcher)? {
-        if artifact_sha256(directory.join(filename))? != expected {
-            if accept_risk {
-                return Ok(());
-            }
-            return Err(format!(
-                "這個 lazer 版本不是建議版本（{RECOMMENDED_LAZER_VERSION}），尚未通過相容性驗證。若要啟動，請勾選「我了解風險」；不會切回官方伺服器"
-            ));
+    // The component records the release it was built against, this launcher the newest one tested.
+    for tested in [
+        expected_native_assemblies_at_launcher(&paths.launcher)?,
+        tested_assemblies(),
+    ] {
+        let mut same = true;
+        for (filename, expected) in tested {
+            same &= artifact_sha256(directory.join(filename))? == expected;
+        }
+        if same {
+            return Ok(true);
         }
     }
-    Ok(())
+    Ok(false)
 }
 
 fn validate_client(path: &Path, client: Client) -> Result<PathBuf> {
@@ -2612,7 +2602,7 @@ mod tests {
             snapshot_at(&fixture.paths).unwrap().stable.path,
             Some(display_path(&explicit))
         );
-        assert!(start_session(&fixture.paths, Client::Stable, false).is_err());
+        assert!(start_session(&fixture.paths, Client::Stable).is_err());
         assert_eq!(fs::read(fixture.paths.prefs()).unwrap(), before);
         assert!(!fixture.paths.session().exists());
     }
@@ -2707,7 +2697,7 @@ mod tests {
         };
         write_json(&fixture.paths.prefs(), &preferences).unwrap();
         let before = fs::read(fixture.paths.prefs()).unwrap();
-        assert!(start_session(&fixture.paths, Client::Stable, false)
+        assert!(start_session(&fixture.paths, Client::Stable)
             .unwrap_err()
             .contains("HTTPS port 443"));
         assert!(!fixture.paths.session().exists());
@@ -2876,14 +2866,14 @@ mod tests {
         session.launcher_identity = own.executable_identity.clone();
         session.child = Some(own.clone());
         let live = Some(process::state(&own).unwrap());
-        assert!(!apply_lazer_progress(&mut session, true, None, live).unwrap());
+        assert!(!apply_lazer_progress(&mut session, true, None, live, false).unwrap());
         assert_eq!(session.phase, Phase::Preparing);
         assert!(session.detail.contains("正在等待首個遊戲畫面"));
         for stage in ProgressStage::ALL
             .into_iter()
             .filter(|stage| *stage != ProgressStage::FirstSuccessfulDraw)
         {
-            assert!(!apply_lazer_progress(&mut session, true, Some(stage), live).unwrap());
+            assert!(!apply_lazer_progress(&mut session, true, Some(stage), live, false).unwrap());
             assert_eq!(session.phase, Phase::Preparing);
             assert_eq!(session.last_progress, Some(stage));
         }
@@ -2892,7 +2882,8 @@ mod tests {
             &mut unguarded,
             false,
             Some(ProgressStage::FirstSuccessfulDraw),
-            live
+            live,
+            false
         )
         .unwrap());
         assert_eq!(unguarded.phase, Phase::Preparing);
@@ -2906,7 +2897,8 @@ mod tests {
                 &mut closed,
                 true,
                 Some(ProgressStage::FirstSuccessfulDraw),
-                state
+                state,
+                false
             )
             .is_err());
             assert_eq!(closed.phase, Phase::Preparing);
@@ -2915,7 +2907,8 @@ mod tests {
             &mut session,
             true,
             Some(ProgressStage::FirstSuccessfulDraw),
-            live
+            live,
+            false
         )
         .unwrap());
         assert_eq!(session.phase, Phase::Running);
@@ -2927,6 +2920,67 @@ mod tests {
             matching_session(&paths, &session.nonce).unwrap().phase,
             Phase::Running
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_protected_client_that_reports_no_progress_still_counts_as_running() {
+        let fixture = Fixture::new();
+        let paths = fixture.live_paths();
+        let own = process::current_identity().unwrap();
+        let mut session = fixture.session(&paths);
+        session.launcher_identity = own.executable_identity.clone();
+        session.child = Some(own.clone());
+        let live = Some(process::state(&own).unwrap());
+        // Never without the bridge's own confirmation, and never for a process that is gone.
+        assert!(!apply_lazer_progress(&mut session.clone(), false, None, live, true).unwrap());
+        assert!(apply_lazer_progress(
+            &mut session.clone(),
+            true,
+            None,
+            Some(process::State::Gone),
+            true
+        )
+        .is_err());
+        // A client that does report progress is held to its first drawn frame.
+        let mut partial = session.clone();
+        let stage = Some(ProgressStage::GameHostCreated);
+        assert!(!apply_lazer_progress(&mut partial, true, stage, live, true).unwrap());
+        assert_eq!(partial.phase, Phase::Preparing);
+        assert!(apply_lazer_progress(&mut session, true, None, live, true).unwrap());
+        assert_eq!(session.phase, Phase::Running);
+        assert!(session.detail.contains("不回報畫面進度"));
+    }
+
+    #[test]
+    fn an_untested_release_is_reported_but_never_blocked() {
+        let fixture = Fixture::new();
+        fixture.layout();
+        assert!(!is_tested_release(&fixture.paths, &fixture.client).unwrap());
+        validate_client(&fixture.client, Client::Lazer).unwrap();
+    }
+
+    #[test]
+    fn a_player_installed_ruleset_is_neither_pending_cleanup_nor_removed() {
+        let fixture = Fixture::new();
+        write_json(
+            &fixture.paths.prefs(),
+            &Preferences {
+                stable: None,
+                lazer: Some(fixture.client.clone()),
+                endpoint: Endpoint::default(),
+            },
+        )
+        .unwrap();
+        let rulesets = resolve_library(&fixture.paths, &fixture.client)
+            .unwrap()
+            .rulesets();
+        ensure_directory(&rulesets).unwrap();
+        let own = rulesets.join(RULESET_FILENAME);
+        fs::write(&own, b"installed by the player").unwrap();
+        assert!(!snapshot_at(&fixture.paths).unwrap().plugin_present);
+        recover_at(&fixture.paths).unwrap();
+        assert_eq!(fs::read(&own).unwrap(), b"installed by the player");
     }
 
     #[test]
@@ -3061,7 +3115,8 @@ mod tests {
             &mut session,
             true,
             Some(ProgressStage::GameHostCreated),
-            Some(process::State::Live)
+            Some(process::State::Live),
+            false
         )
         .unwrap());
         write_json(&fixture.paths.session(), &session).unwrap();
@@ -3971,7 +4026,6 @@ mod tests {
         let (bridge, hash) = fixture.bridge();
         verify_bridge_with_hash(&fixture.paths, &hash).unwrap();
         assert!(verify_bridge_with_hash(&fixture.paths, &"0".repeat(64)).is_err());
-        assert!(verify_lazer_compatibility(&fixture.paths, &fixture.client, false).is_err());
         fs::write(&bridge, b"tampered bridge").unwrap();
         assert!(verify_bridge_with_hash(&fixture.paths, &hash).is_err());
         write_elf(&fixture.client, 1, 0x3e); // 32-bit
@@ -3994,7 +4048,6 @@ mod tests {
         verify_bridge_with_hash(&fixture.paths, &hash).unwrap();
         assert!(verify_bridge_with_hash(&fixture.paths, &"0".repeat(64)).is_err());
         assert!(verify_bridge_with_hash(&fixture.paths, "not-a-hash").is_err());
-        assert!(verify_lazer_compatibility(&fixture.paths, &fixture.client, false).is_err());
         fs::write(&bridge, b"tampered bridge").unwrap();
         assert!(verify_bridge_with_hash(&fixture.paths, &hash).is_err());
         write_pe(&fixture.client, 0x14c);

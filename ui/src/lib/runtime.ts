@@ -6,7 +6,7 @@ export interface LauncherSnapshot {
   /** Linux supports lazer only; older native builds omit the field (Windows). */
   platform?: 'windows' | 'linux';
   stable: { path: string | null; running: boolean };
-  /** `unverified` is a valid install of a release other than `recommendedVersion`; it starts only after risk acceptance. */
+  /** `unverified` is a valid install of a release other than `recommendedVersion`; it can be started like any other. */
   lazer: { path: string | null; running: boolean; compatibility: Compatibility; recommendedVersion?: string };
   phase: Phase;
   detail: string;
@@ -38,7 +38,7 @@ export type LauncherCommand = 'launcher_snapshot' | 'launcher_choose_path' | 'la
 export interface LauncherBridge {
   mode: 'native' | 'preview';
   interactive: boolean;
-  call(command: LauncherCommand, args?: { client: Client; acceptRisk?: boolean }): Promise<LauncherSnapshot>;
+  call(command: LauncherCommand, args?: { client: Client }): Promise<LauncherSnapshot>;
   settings(): Promise<LauncherSettings>;
   saveEndpoint(endpoint: string): Promise<LauncherSettings>;
   ready(): Promise<void>;

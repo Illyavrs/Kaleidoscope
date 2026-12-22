@@ -27,13 +27,14 @@ for endpoint rules, restart and recovery.
 lazer reuses the existing beatmap library and shared `game.ini` preferences.
 Private accounts and sessions are isolated by endpoint in `auth.illyaverse.json`;
 official account fields are preserved. Invalid client files or uncertain
-storage stop startup. A lazer release other than the recommended one (2026.1005.1) is shown
-as unverified and starts only after you accept the risk (the GUI checkbox, or
-`--accept-risk` on the CLI); failed connections never fall back to official servers.
-After exit, a guardian removes only the unchanged bridge DLL installed by that
-session. Keep the package in place until cleanup finishes. See
+storage stop startup. Any lazer release can be started. Releases other than the tested one
+(2026.1215.0) are labelled; the bridge inspects the client and stops before the game runs if
+it cannot protect the connection. Failed connections never fall back to official servers.
+The bridge runs from the launcher's folder and nothing is copied into the game; a DLL that
+you installed in `rulesets` yourself is left alone. Keep the package in place while the game
+runs. See
 [connection requirements](https://github.com/Illyavrs/Illyaverse/blob/main/apps/docs/content/docs/connecting-players.md)
-and the [exact compatibility manifest](https://github.com/Illyavrs/Transfiguration/blob/main/compatibility.json).
+and the [compatibility record](https://github.com/Illyavrs/Transfiguration/blob/main/compatibility.json).
 
 ## CLI
 
@@ -103,8 +104,7 @@ installed game with its own `libhostfxr.so`, tracks the process through `/proc`,
 and keeps the data folder under `$XDG_DATA_HOME` (`~/.local/share`). Select the
 lazer `osu.AppImage` (make it executable first); it is extracted once into the
 launcher's private folder. An extracted install works too. osu!stable is not
-supported on Linux. Only lazer 2026.1005.1-tachyon (linux-x64) is accepted, and
-this build is experimental: it has not been run against a real game yet.
+supported on Linux. This build is experimental: it has not been run against a real game yet.
 
 ```sh
 sh tools/kaleidoscope/scripts/package-launcher-linux.sh <bridge-dir> <output-dir> [version]

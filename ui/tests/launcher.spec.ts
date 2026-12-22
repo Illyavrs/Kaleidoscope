@@ -78,7 +78,7 @@ test('development browser preview labels its fixture and simulates choosing, run
   await expect(page.getByRole('textbox', { name: 'lazer 安裝位置' })).toHaveValue(/osulazer/);
   await page.getByRole('button', { name: '啟動 lazer', exact: true }).click();
   await expect(page.getByRole('button', { name: '關閉並重新啟動 lazer' })).toBeEnabled();
-  await expect(page.getByTestId('cleanup-status')).toHaveText('連線 ruleset 使用中');
+  await expect(page.getByTestId('cleanup-status')).toHaveText('有舊版啟動器留下的連線 ruleset');
   await page.getByRole('button', { name: '關閉遊戲', exact: true }).click();
   await expect(page.getByTestId('cleanup-status')).toHaveText('沒有暫存的連線 ruleset');
   expect(errors).toEqual([]);
@@ -149,8 +149,17 @@ test('unsupported lazer and failed cleanup block launching while cleanup remains
   await mockNative(unsupported, { ...ready, lazer: { ...ready.lazer, compatibility: 'unsupported' } });
   await unsupported.goto('/');
   await expect(unsupported.getByRole('button', { name: '啟動 lazer', exact: true })).toBeDisabled();
-  await expect(unsupported.getByText('此版本暫不支援，請等待啟動器與連線 ruleset 配套更新。')).toBeVisible();
+  await expect(unsupported.getByText('找不到有效的 lazer 安裝，或連線模組缺失，請重新選擇位置。')).toBeVisible();
   await unsupported.close();
+
+  // A lazer update that nobody has tested yet must not stop players from starting it.
+  const untested = await page.context().newPage();
+  await mockNative(untested, { ...ready, lazer: { ...ready.lazer, compatibility: 'unverified', recommendedVersion: '2026.1215.0' } });
+  await untested.goto('/');
+  await expect(untested.getByText('與測試過的版本（2026.1215.0）不同，仍可啟動；無法安全連線時會停止並顯示原因。')).toBeVisible();
+  await untested.getByRole('button', { name: '啟動 lazer', exact: true }).click();
+  await expect(untested.getByRole('button', { name: '關閉並重新啟動 lazer', exact: true })).toBeVisible();
+  await untested.close();
 });
 
 test('server settings validate HTTPS origins before saving and preserve draft after a native save failure', async ({ page }) => {

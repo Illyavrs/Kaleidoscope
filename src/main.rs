@@ -270,17 +270,14 @@ fn launcher_command(values: &[String]) -> Result<()> {
         ["set-client", kind, path] => {
             runtime::save_client_path(client(kind)?, std::path::Path::new(path))?
         }
-        ["start", kind] => runtime::start_and_wait(client(kind)?, false)?,
-        ["start", kind, "--accept-risk"] => runtime::start_and_wait(client(kind)?, true)?,
-        ["start", kind, path] => {
-            let kind = client(kind)?;
-            runtime::save_client_path(kind, std::path::Path::new(path))?;
-            runtime::start_and_wait(kind, false)?
+        // Earlier versions required this switch for untested releases; existing shortcuts keep working.
+        ["start", kind] | ["start", kind, "--accept-risk"] => {
+            runtime::start_and_wait(client(kind)?)?
         }
-        ["start", kind, path, "--accept-risk"] => {
+        ["start", kind, path] | ["start", kind, path, "--accept-risk"] => {
             let kind = client(kind)?;
             runtime::save_client_path(kind, std::path::Path::new(path))?;
-            runtime::start_and_wait(kind, true)?
+            runtime::start_and_wait(kind)?
         }
         ["stop"] => runtime::stop()?,
         ["recover"] => runtime::recover()?,
@@ -381,7 +378,7 @@ mod tests {
                 path: None,
                 running: false,
                 compatibility: Compatibility::Supported,
-                recommended_version: "2026.1005.1",
+                recommended_version: kaleidoscope::launcher::runtime::RECOMMENDED_LAZER_VERSION,
             },
             phase: Phase::Preparing,
             detail: "fixed diagnostic".into(),

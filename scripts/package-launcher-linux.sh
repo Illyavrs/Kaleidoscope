@@ -62,8 +62,8 @@ Kaleidoscope $VERSION for Linux (x64), lazer only.
    chmod +x), or the osu! file of an extracted install.
 4. Set your server in Settings and press Launch.
 
-Only lazer 2026.1005.1-tachyon (linux-x64 AppImage) is accepted. This Linux
-build has not been verified against a real game yet: report problems with your
+Any lazer release can be started; the bridge stops before the game runs if it
+cannot protect it. This Linux build has not been verified against a real game yet: report problems with your
 lazer version and the launcher status text. Official servers are never used.
 TXT
 (cd "$STAGE" && sha256sum Kaleidoscope "$BRIDGE" > SHA256SUMS.txt)
